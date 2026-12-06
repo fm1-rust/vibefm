@@ -1,0 +1,27 @@
+[package]
+name = "vibefm"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0 OR MIT"
+description = "Write VIBE FM instruments in Rust using the VIBE FM SDK"
+repository = "https://github.com/fm1-rust/vibefm"
+
+[features]
+embedded-graphics = ["dep:embedded-graphics-core"]
+
+[dependencies]
+embedded-graphics-core = { version = "0.4.1", optional = true }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace]
+members = ["examples/tone"]
+default-members = ["."]
+resolver = "3"
+
+[profile.release]
+panic = "abort"
+lto = true
+codegen-units = 1
