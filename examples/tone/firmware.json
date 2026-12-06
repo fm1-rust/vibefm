@@ -1,0 +1,7 @@
+{
+  "name": "Tone",
+  "version": "0.0.0",
+  "author": "VIBE FM Rust Developers",
+  "description": "Play a 440 Hz test tone with a key or pad, or latch it with F1.",
+  "license": "Apache-2.0 OR MIT"
+}
