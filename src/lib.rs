@@ -7,10 +7,14 @@ mod host;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 #[doc(hidden)]
 pub mod runtime;
+mod transport;
 
-pub use event::{Button, Encoder, Event, NoteSource, RawEvent};
+pub use event::{Button, Encoder, Event, NoteSource, RawEvent, Touch};
 pub use framebuffer::{Framebuffer, HEIGHT, PIXELS, WIDTH};
 pub use host::{ControlHost, NoteMode};
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub use runtime::AudioOut;
+pub use transport::Transport;
 
 /// Maximum frames per SDK callback. The host chooses the size of each block.
 pub const MAX_BLOCK: usize = 256;
@@ -49,23 +53,94 @@ pub trait Firmware {
     fn audio(state: &mut Self::Audio, block: AudioBlock<'_>);
 }
 
+/// Direct access to both state slots for large instruments. Use this in
+/// place of [`Firmware`] when startup must reclaim the previous instances
+/// before building replacements. Events retain every wire field.
+///
+/// MIDI, CV, and gate belong to the audio flow in this mode. The control
+/// host's CV and gate setters have no effect. The simpler [`Firmware`]
+/// interface keeps its original control-side outputs.
+pub trait InPlace {
+    /// State owned by the serialized event and drawing callbacks.
+    type Control: Send + 'static;
+    /// State owned exclusively by the audio callback after startup.
+    type Audio: Send + 'static;
+    /// Select SDK note translation at startup.
+    const NOTES: NoteMode = NoteMode::Raw;
+
+    #[doc(hidden)]
+    const AUDIO_OUTPUTS: bool = true;
+
+    /// Initialize the two slots, disposing of the previous states as needed.
+    ///
+    /// # Safety
+    /// Called exclusively by the SDK with both callbacks quiescent. The
+    /// slots must be the same pair across all invocations for this instance.
+    unsafe fn start(
+        rate: f32,
+        host: &mut impl ControlHost,
+        control: &mut Option<Self::Control>,
+        audio: &mut Option<Self::Audio>,
+    );
+
+    /// Handle a wire event. Use Event::from for typed decoding.
+    fn on_event(state: &mut Self::Control, host: &mut impl ControlHost, raw: RawEvent);
+    /// Update the screen and front panel.
+    fn on_draw(state: &mut Self::Control, host: &mut impl ControlHost, frame: Framebuffer<'_>);
+    /// Render one block without blocking. Position is absent on a free clock.
+    fn render(state: &mut Self::Audio, block: AudioBlock<'_>, position: Option<Transport>);
+}
+
+#[doc(hidden)]
+pub struct Adapter<F>(core::marker::PhantomData<F>);
+
+impl<F: Firmware> InPlace for Adapter<F> {
+    type Control = F::Control;
+    type Audio = F::Audio;
+    const NOTES: NoteMode = F::NOTES;
+    const AUDIO_OUTPUTS: bool = false;
+
+    unsafe fn start(
+        rate: f32,
+        host: &mut impl ControlHost,
+        control: &mut Option<F::Control>,
+        audio: &mut Option<F::Audio>,
+    ) {
+        let (new_control, new_audio) = F::init(rate, host);
+        *control = Some(new_control);
+        *audio = Some(new_audio);
+    }
+
+    fn on_event(state: &mut F::Control, host: &mut impl ControlHost, raw: RawEvent) {
+        F::event(state, host, raw.into());
+    }
+
+    fn on_draw(state: &mut F::Control, host: &mut impl ControlHost, frame: Framebuffer<'_>) {
+        F::draw(state, host, frame);
+    }
+
+    fn render(state: &mut F::Audio, block: AudioBlock<'_>, _: Option<Transport>) {
+        F::audio(state, block);
+    }
+}
+
 /// Export the four SDK callbacks and declare parallel audio for a firmware.
 ///
 /// Invoke once in the final instrument crate. The C SDK owns the host-facing
 /// Wasm exports, input translation, framebuffer and audio buffers.
 #[macro_export]
 macro_rules! firmware {
-    ($firmware:ty) => {
+    (in_place $firmware:ty) => {
         // Also check registration when compiling the instrument for native tests.
         const _: () = {
-            fn registered<F: $crate::Firmware>() {}
+            fn registered<F: $crate::InPlace>() {}
             let _ = registered::<$firmware>;
         };
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         const _: () = {
-            static mut CONTROL: ::core::option::Option<<$firmware as $crate::Firmware>::Control> =
+            static mut CONTROL: ::core::option::Option<<$firmware as $crate::InPlace>::Control> =
                 ::core::option::Option::None;
-            static mut AUDIO: ::core::option::Option<<$firmware as $crate::Firmware>::Audio> =
+            static mut AUDIO: ::core::option::Option<<$firmware as $crate::InPlace>::Audio> =
                 ::core::option::Option::None;
 
             #[unsafe(no_mangle)]
@@ -106,5 +181,8 @@ macro_rules! firmware {
                 }
             }
         };
+    };
+    ($firmware:ty) => {
+        $crate::firmware!(in_place $crate::Adapter<$firmware>);
     };
 }

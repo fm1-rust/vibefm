@@ -17,7 +17,7 @@ Install Rust 1.100.1 and Zig 0.13.0. From this repository's root, run
 ```sh
 rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown
 git clone https://github.com/Vibe-FM-SDK/vibe-fm-sdk.git ../vibe-fm-sdk
-git -C ../vibe-fm-sdk checkout --detach 1c7b938cc89b9ac505b376161244a4d4249eefec
+git -C ../vibe-fm-sdk checkout --detach bf4b58f8d85a8ead9baae9d456412a438deaa630
 export VIBE_SDK_DIR="$(cd ../vibe-fm-sdk && pwd)"
 cargo +1.100.1 build --locked --release -p tone --target wasm32-unknown-unknown
 ```
@@ -69,6 +69,29 @@ Native instrument tests can implement `ControlHost` to inspect pitch, gate
 and encoder changes. The initial API covers the main callbacks, note input,
 panel controls, basic I/O and display. Additional SDK event kinds are
 available through `Event::Other`.
+
+## Sequencers and large instruments
+
+SDK 31 is the minimum for the Wasm build. Existing `Firmware` implementations
+keep control-side CV and gate. The host can now also drive pad and button
+lights, set captions, and read and write named files. Finish writes during
+`Event::Save`. A `ShiftCancelled` hands navigation to the host without
+committing a pending selection.
+
+Implement `InPlace` and register with `vibefm::firmware!(in_place Rack)`
+for direct access to the previous control and audio slots. Both flows are
+quiescent at startup. Drop the old borrowers before reusing shared storage.
+Keep one `AudioOut` in the audio state, claim it at exclusive startup, and
+call `begin_block` before processing events. A failed `send_at` requires
+recovery if it could leave a note on. Control-side CV and gate are disabled
+in this mode.
+
+The render callback receives an optional transport snapshot for the first
+sample of each block. An absent snapshot indicates a free clock. A present
+snapshot can describe a stopped session. Follow host beat and tempo without
+sending them back. Only request play or tempo changes on a user gesture.
+SDK 31 forwards these requests to a participating Ableton Link session.
+A DAW, MIDI clock, or browser may ignore them.
 
 ## License
 

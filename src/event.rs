@@ -70,6 +70,35 @@ impl NoteSource {
     pub const HOST: Self = Self(3);
 }
 
+/// Contact phases on the 480 x 320 screen.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Touch {
+    Down,
+    Move,
+    Up,
+}
+
+fn touch(raw: RawEvent) -> Event {
+    let phase = match raw.id {
+        0 => Touch::Down,
+        1 => Touch::Move,
+        2 => Touch::Up,
+        _ => return Event::Other(raw),
+    };
+    // The SDK packs a row and a nine-bit column into an integer float.
+    // Check the range before converting, then reject fractions and row padding.
+    if !(0.0..163_840.0).contains(&raw.value) {
+        return Event::Other(raw);
+    }
+    let packed = raw.value as u32;
+    let x = u16::try_from(packed % 512).expect("nine bits");
+    let y = u16::try_from(packed / 512).expect("screen row");
+    if packed as f32 != raw.value || usize::from(x) >= crate::WIDTH {
+        return Event::Other(raw);
+    }
+    Event::Touch { phase, x, y }
+}
+
 /// Instrument input. Encoder deltas retain fractional detents and note
 /// velocities use the SDK's 0–1 scale.
 #[non_exhaustive]
@@ -103,6 +132,16 @@ pub enum Event {
         channel: u8,
         source: NoteSource,
     },
+    /// The SDK captured SHIFT for its own browser. Do not commit a selection.
+    ShiftCancelled,
+    /// Display coordinates in native pixels.
+    Touch {
+        phase: Touch,
+        x: u16,
+        y: u16,
+    },
+    /// Finish saving synchronously before returning to the host.
+    Save,
     /// A further SDK event, available to instrument code by its wire fields.
     Other(RawEvent),
 }
@@ -128,6 +167,7 @@ impl From<RawEvent> for Event {
                 down,
                 velocity: value,
             },
+            3 if id == Button::SHIFT.0 && !down && value == -1.0 => Self::ShiftCancelled,
             3 => Self::Button {
                 button: Button(id),
                 down,
@@ -146,6 +186,8 @@ impl From<RawEvent> for Event {
                 channel: midi[0],
                 source: NoteSource(midi[1]),
             },
+            16 => touch(raw),
+            18 => Self::Save,
             _ => Self::Other(raw),
         }
     }
@@ -154,6 +196,55 @@ impl From<RawEvent> for Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shift_handoff_does_not_commit_the_picker() {
+        let mut raw = RawEvent {
+            kind: 3,
+            id: Button::SHIFT.0,
+            down: 0,
+            midi: [0; 3],
+            value: -1.0,
+        };
+        assert_eq!(Event::from(raw), Event::ShiftCancelled);
+        raw.value = 0.0;
+        assert_eq!(
+            Event::from(raw),
+            Event::Button {
+                button: Button::SHIFT,
+                down: false
+            }
+        );
+        raw.kind = 18;
+        raw.id = 0;
+        assert_eq!(Event::from(raw), Event::Save);
+    }
+
+    #[test]
+    fn touch_checks_coordinates_and_retains_unknown_events() {
+        let mut raw = RawEvent {
+            kind: 16,
+            id: 2,
+            down: 0,
+            midi: [0; 3],
+            value: 319.0 * 512.0 + 479.0,
+        };
+        assert_eq!(
+            Event::from(raw),
+            Event::Touch {
+                phase: Touch::Up,
+                x: 479,
+                y: 319
+            }
+        );
+        for value in [-1.0, 0.5, 480.0, 163_840.0, f32::INFINITY] {
+            raw.value = value;
+            assert_eq!(Event::from(raw), Event::Other(raw));
+        }
+        raw.id = 3;
+        raw.value = 0.0;
+        assert_eq!(Event::from(raw), Event::Other(raw));
+    }
 
     #[test]
     fn translated_notes_and_unknown_transport() {
